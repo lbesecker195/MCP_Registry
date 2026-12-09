@@ -1,0 +1,47 @@
+[Unit]
+Description=MCP Registry (Phoenix release) - instance on port %i
+After=network.target postgresql.service
+Wants=postgresql.service
+
+[Service]
+Type=exec
+User=mcp_registry
+Group=mcp_registry
+WorkingDirectory=/opt/mcp-registry/current
+
+# Shared config first, then the per-instance overrides, which win: of two
+# EnvironmentFile= lines the later one takes precedence.
+EnvironmentFile=/etc/mcp-registry.env
+
+# Per-instance overrides. These MUST be an EnvironmentFile, not Environment=
+# lines: EnvironmentFile= always beats Environment=, whatever order the two
+# appear in, so Environment=PORT=%i would lose to PORT= in the shared file and
+# every instance would try to bind the same port.
+EnvironmentFile=/etc/mcp-registry-%i.env
+# Per-instance scratch dir, created and cleaned up by systemd, so the two
+# instances never share release state.
+RuntimeDirectory=mcp-registry-%i
+
+# Both instances run migrate. Ecto takes a Postgres advisory lock for
+# migrations, so concurrent runs serialize and the loser is a no-op.
+ExecStartPre=/opt/mcp-registry/current/bin/migrate
+ExecStart=/opt/mcp-registry/current/bin/server
+
+Restart=always
+RestartSec=5
+
+# 3G per instance, 6G total across both, on an 11G box. No MemoryHigh: a soft
+# limit throttles the cgroup into a silent stall instead of killing anything,
+# which is what caused the 14-hour outage on 2026-12-08. Hard ceiling only, so
+# growth past 3G ends in a kill and a 5s restart of that one instance while the
+# other keeps serving.
+MemoryMax=3G
+OOMPolicy=kill
+
+LimitNOFILE=65536
+NoNewPrivileges=true
+ProtectSystem=full
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -219,9 +219,16 @@ and pull request:
    `/`, `/api/v0/servers` and `/llms.txt` over HTTPS.
 
 On the server, `/usr/local/sbin/mcp-registry-receive` (from
-`deploy/receive-release.sh`) installs the release, restarts the service, checks
-it answers, and rolls back to the previous release if it doesn't. Deploys run
-one at a time.
+`deploy/receive-release.sh`) installs the release, then restarts each
+`mcp-registry@<port>` instance in turn, waiting for that instance to answer on
+its own port before touching the next. nginx drops a restarting instance from
+rotation, so visitors keep being served throughout. If any instance will not
+come up, the symlink goes back to the previous release, every instance is
+restarted onto it, and the deploy fails. Deploys run one at a time.
+
+Note that CI runs the copy already installed on the server. Editing
+`deploy/receive-release.sh` does not change what the next merge does: only
+`remote-install.sh`, via a manual deploy, replaces the installed copy.
 
 The workflow's only secret is `MCP_REGISTRY_DEPLOY_KEY`. The server's
 `authorized_keys` pins that key to the receiver with `restrict,command=`, so it
