@@ -13,12 +13,28 @@ base=/opt/mcp-registry
 say() { printf '\n==> %s\n' "$*"; }
 fail() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
+# Instances of mcp-registry@.service, named for the ports they serve. When a
+# host has them, nginx balances over them and the single mcp-registry service is
+# retired: this script must neither reinstall nor re-enable it, and must not
+# read an instance's own listener as a stranger holding the port.
+instances=$(
+  {
+    for link in /etc/systemd/system/multi-user.target.wants/mcp-registry@*.service; do
+      if [ -e "$link" ]; then basename "$link"; fi
+    done
+    systemctl list-units --no-legend --all 'mcp-registry@*.service' 2>/dev/null |
+      sed 's/^[^A-Za-z0-9]*//' | awk '{print $1}'
+  } | sed -n 's/^mcp-registry@\([0-9][0-9]*\)\.service$/\1/p' | sort -nu
+)
+
 say "Preflight"
 for tool in nginx certbot psql curl systemctl runuser flock; do
   command -v "$tool" >/dev/null 2>&1 || fail "$tool is not installed on this server"
 done
 runuser -u postgres -- psql -tAc 'SELECT 1' >/dev/null 2>&1 || fail "PostgreSQL is not running or not reachable as the postgres user"
-if ss -ltnH "sport = :$port" | grep -q . && ! systemctl is-active --quiet mcp-registry; then
+if ss -ltnH "sport = :$port" | grep -q . &&
+   ! systemctl is-active --quiet mcp-registry &&
+   ! echo "$instances" | grep -qx "$port"; then
   fail "port $port is already used by another process; set APP_PORT in deploy/.env"
 fi
 for f in mcp-registry.env mcp-registry.service mcp-registry-nginx.conf mcp-registry-receive; do
@@ -44,11 +60,21 @@ WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = 'mcp_registry') \gex
 SQL
 
 say "systemd service and release receiver"
-install -m 644 /tmp/mcp-registry.service /etc/systemd/system/mcp-registry.service
 install -m 755 /tmp/mcp-registry-receive /usr/local/sbin/mcp-registry-receive
-rm -f /tmp/mcp-registry.service /tmp/mcp-registry-receive
-systemctl daemon-reload
-systemctl enable --quiet mcp-registry
+rm -f /tmp/mcp-registry-receive
+if [ -n "$instances" ]; then
+  # Enabling mcp-registry here is what broke the deploy after #98: it takes PORT
+  # from the shared env file, which is an instance's port, so the two fight over
+  # the listener and the loser crash-loops. The instance units own this host.
+  echo "load-balanced host: $(echo "$instances" | tr '\n' ' ')are served by mcp-registry@.service; leaving the retired mcp-registry service stopped"
+  rm -f /tmp/mcp-registry.service
+  systemctl daemon-reload
+else
+  install -m 644 /tmp/mcp-registry.service /etc/systemd/system/mcp-registry.service
+  rm -f /tmp/mcp-registry.service
+  systemctl daemon-reload
+  systemctl enable --quiet mcp-registry
+fi
 
 if [ -f /tmp/mcp-registry-ci.pub ]; then
   say "CI deploy key (restricted to the release receiver)"
