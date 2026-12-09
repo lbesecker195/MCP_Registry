@@ -213,7 +213,11 @@ if config_env() == :prod do
     indexnow_key: System.get_env("INDEXNOW_KEY")
 end
 
-if account_id = System.get_env("SSA_ACCOUNT_ID") do
+# An empty value counts as unset. A deploy that carries the variable over
+# without a value would otherwise configure an account ID of "", which is not
+# an account: the tag would render `data-site=""` on every page and the
+# server-side pings would report to nobody.
+if (account_id = System.get_env("SSA_ACCOUNT_ID")) not in [nil, ""] do
   config :mcp_registry, :analytics,
     account_id: account_id,
     project: System.get_env("SSA_PROJECT", "mcp-registry")
