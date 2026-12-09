@@ -1,0 +1,9 @@
+[Unit]
+Description=HTTP health check for MCP Registry instance on port %i
+After=mcp-registry@%i.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mcp-registry-healthcheck %i
+# Output lands in journald under this unit:
+#   journalctl -u mcp-registry-healthcheck@%i

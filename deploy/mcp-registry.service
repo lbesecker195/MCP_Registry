@@ -1,5 +1,14 @@
+# RETIRED. Production runs mcp-registry@.service, one instance per port, and
+# deploy/remote-install.sh no longer installs or enables this unit.
+#
+# It must never run alongside the instances: it takes PORT from the shared
+# /etc/mcp-registry.env, which is one of the instance ports, so it and that
+# instance fight over the listener and whichever loses crash-loops. That is
+# what happened on 2026-12-09 when a deploy restarted it.
+#
+# Kept only as the reference for a host that has not been converted yet.
 [Unit]
-Description=MCP Registry (Phoenix release)
+Description=MCP Registry (Phoenix release) - RETIRED, superseded by mcp-registry@.service
 After=network.target postgresql.service
 Wants=postgresql.service
 

@@ -1,0 +1,112 @@
+#!/usr/bin/env bash
+# Restart one MCP Registry instance when it stops answering HTTP while systemd
+# still reports it active.
+#
+# Usage: mcp-registry-healthcheck <port>
+#
+# Added 2026-12-08 after a 14-hour silent outage: the BEAM leaked past
+# MemoryHigh=2G, the kernel throttled the cgroup, and the process stalled while
+# still holding its port and reporting active. Restart=on-failure never fired
+# because nothing ever exited. This closes that gap at the HTTP layer, so it
+# also catches DB-pool starvation and deadlocks, not just memory.
+#
+# Behind the nginx upstream, restarting one instance is invisible: nginx marks
+# it down after max_fails and sends everything to its sibling.
+set -uo pipefail
+
+# The instances configured on this host, as their ports. The same discovery the
+# release receiver uses: enabled ones (what survives a reboot) plus loaded ones
+# (what is running now). list-units marks a failed unit with a leading bullet.
+instances() {
+    {
+        for link in /etc/systemd/system/multi-user.target.wants/mcp-registry@*.service; do
+            [ -e "$link" ] && basename "$link"
+        done
+        systemctl list-units --no-legend --all 'mcp-registry@*.service' 2>/dev/null |
+            sed 's/^[^A-Za-z0-9]*//' | awk '{print $1}'
+    } | sed -n 's/^mcp-registry@\([0-9][0-9]*\)\.service$/\1/p' | sort -nu
+}
+
+PORT="${1:?usage: mcp-registry-healthcheck <port>}"
+UNIT="mcp-registry@${PORT}"
+URL="http://127.0.0.1:${PORT}/"
+STATE_DIR="/var/lib/mcp-registry-healthcheck/${PORT}"
+STATE="$STATE_DIR/consecutive-failures"
+THRESHOLD=3        # consecutive failures before acting (~6 min at 2 min poll)
+MIN_UPTIME=600     # never restart an instance that came up < 10 min ago
+
+mkdir -p "$STATE_DIR"
+[ -f "$STATE" ] || echo 0 >"$STATE"
+
+# Only police an instance systemd believes is up. If it is activating or
+# stopped, Restart=/systemctl own it and interfering would fight them.
+state=$(systemctl is-active "$UNIT" 2>/dev/null || true)
+if [ "$state" != "active" ]; then
+    echo "$UNIT is '$state', not active - leaving it to systemd"
+    echo 0 >"$STATE"
+    exit 0
+fi
+
+code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "$URL" 2>/dev/null)
+code=${code:-000}
+
+if [[ "$code" =~ ^(200|301|302)$ ]]; then
+    prev=$(cat "$STATE")
+    [ "$prev" -ne 0 ] && echo "$UNIT recovered on its own (HTTP $code) after $prev failure(s)"
+    echo 0 >"$STATE"
+    exit 0
+fi
+
+fails=$(( $(cat "$STATE") + 1 ))
+echo "$fails" >"$STATE"
+echo "$UNIT health check failed: HTTP $code (consecutive $fails/$THRESHOLD)"
+[ "$fails" -lt "$THRESHOLD" ] && exit 0
+
+# Rate limit: if it only just started, a restart will not help and we would
+# flap. Back off and let the next tick reconsider.
+started=$(systemctl show "$UNIT" -p ActiveEnterTimestampMonotonic --value 2>/dev/null || echo 0)
+now_us=$(awk '{printf "%d", $1 * 1000000}' /proc/uptime)
+if [ "${started:-0}" -gt 0 ]; then
+    age=$(( (now_us - started) / 1000000 ))
+    if [ "$age" -lt "$MIN_UPTIME" ]; then
+        echo "$UNIT started ${age}s ago (< ${MIN_UPTIME}s) - not restarting, will recheck"
+        exit 0
+    fi
+fi
+
+# Never take the last serving instance down: with no sibling answering, a
+# restart here is a full outage rather than a failover. The sibling list comes
+# from systemd rather than a hardcoded pair, so it follows APP_PORTS.
+siblings=0
+serving=0
+for peer in $(instances); do
+    [ "$peer" = "$PORT" ] && continue
+    siblings=$((siblings + 1))
+    [ "$(systemctl is-active "mcp-registry@${peer}" 2>/dev/null)" = "active" ] || continue
+    peer_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 10 "http://127.0.0.1:${peer}/" 2>/dev/null)
+    if [[ "${peer_code:-000}" =~ ^(200|301|302)$ ]]; then
+        serving=$((serving + 1))
+    else
+        echo "sibling :${peer} is unhealthy too (HTTP ${peer_code:-000})"
+    fi
+done
+
+if [ "$siblings" -gt 0 ] && [ "$serving" -eq 0 ]; then
+    echo "no sibling is serving - NOT restarting $UNIT, that would be an outage rather than a failover"
+    exit 0
+fi
+if [ "$siblings" -eq 0 ]; then
+    # Deliberate: a stalled sole instance is an indefinite outage, and a restart
+    # costs seconds. Restarting is the lesser harm, but say so in the journal.
+    echo "sole instance on this host; restarting it means brief downtime"
+fi
+
+mem=$(systemctl show "$UNIT" -p MemoryCurrent --value 2>/dev/null || echo unknown)
+echo "restarting $UNIT: $fails consecutive failures, last HTTP $code, MemoryCurrent=$mem"
+if systemctl restart "$UNIT"; then
+    echo "restart completed"
+    echo 0 >"$STATE"
+else
+    echo "restart FAILED" >&2
+    exit 1
+fi
