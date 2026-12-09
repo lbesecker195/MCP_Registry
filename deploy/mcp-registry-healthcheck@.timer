@@ -1,0 +1,14 @@
+[Unit]
+Description=Poll MCP Registry instance %i health every 2 minutes
+
+[Timer]
+# First check a few minutes after boot, so the app has time to migrate+start.
+OnBootSec=4min
+OnUnitActiveSec=2min
+AccuracySec=15s
+# Spread the two instances' checks apart so they never act in lockstep.
+RandomizedDelaySec=20
+Persistent=false
+
+[Install]
+WantedBy=timers.target

@@ -261,7 +261,8 @@ ssh actuallyHostThemAll "systemctl status mcp-registry; journalctl -u mcp-regist
 | `SSA_ACCOUNT_ID`         | Seriously Simple Analytics account ID (enables analytics) |
 | `SSA_PROJECT`            | Project label in the dashboard, default `mcp-registry`    |
 | `REGISTRY_PUBLISH_TOKEN` | Bearer token for `POST /api/v0/servers`                   |
-| `OFFICIAL_REGISTRY_SYNC` | Set to `false` to stop syncing the official registry in production |
+| `OFFICIAL_REGISTRY_SYNC` | Set to `false` to stop syncing the official registry in production. One instance only: it is a plain GenServer with no leader election, so `remote-install.sh` sets it `true` on the first port in `APP_PORTS` and `false` on the rest |
+| `APP_PORTS` (deploy/.env) | Whitespace-separated loopback ports, one `mcp-registry@<port>` instance each, balanced over by nginx. Production is `"4610 4611"`. A `.env` that sets only the older `APP_PORT` keeps a single instance |
 | `MCP_REGISTRY_LICENSE_KEY` | Required in dev and prod (not test) -- the server refuses to boot without a key matching the hash in `config/runtime.exs`. Ask the project owner for one; the code is Apache 2.0 licensed, so this only blocks starting with no key or the wrong one, not a determined fork. |
 | `DATABASE_URL`, `SECRET_KEY_BASE`, `PHX_HOST` | Standard Phoenix production settings |
 

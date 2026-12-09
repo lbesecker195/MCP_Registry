@@ -4,12 +4,19 @@
 # host setup, config changes in deploy/.env, or when CI is unavailable.
 #
 #     deploy/deploy.sh root@155.138.220.76
+#     APP_PORTS="4610 4611" deploy/deploy.sh root@HOST            # one instance per port
 #     SEED=1 deploy/deploy.sh root@HOST                           # new host: also load the catalogue
 #     CI_DEPLOY_PUBKEY=key.pub deploy/deploy.sh root@HOST         # also authorize a CI deploy key
 #
 # Needs Docker Desktop running locally. The server needs nginx, certbot and
 # PostgreSQL; it hosts other sites, and nothing here touches them.
 set -eu
+
+# The port list is word-split deliberately, so pin IFS to its default: an
+# exported, edited IFS in the calling shell would otherwise fold the whole list
+# into one word and quietly produce a single nginx server line holding every
+# port.
+IFS=$(printf ' \t\n')
 
 target="${1:?usage: deploy/deploy.sh user@host}"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -20,7 +27,22 @@ set -a; . "$here/.env"; set +a
 : "${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}"
 : "${SECRET_KEY_BASE:?set SECRET_KEY_BASE in deploy/.env}"
 : "${MCP_REGISTRY_LICENSE_KEY:?set MCP_REGISTRY_LICENSE_KEY in deploy/.env}"
-app_port="${APP_PORT:-4610}"
+# APP_PORTS is authoritative: one mcp-registry@<port> instance per port, the
+# first of them owning the registry scheduler. A .env that sets only the older
+# APP_PORT keeps its single instance rather than being re-shaped into a pair
+# behind the operator's back.
+if [ -n "${APP_PORTS:-}" ]; then
+  app_ports="$APP_PORTS"
+elif [ -n "${APP_PORT:-}" ]; then
+  app_ports="$APP_PORT"
+  echo "note: APP_PORT is set but APP_PORTS is not, so this host gets a single"
+  echo "      instance on port $app_ports. Set APP_PORTS=\"4610 4611\" in"
+  echo "      deploy/.env for a load-balanced host."
+else
+  app_ports="4610 4611"
+fi
+# The shared env file needs one PORT; each instance's own file overrides it.
+app_port=$(echo "$app_ports" | tr ' ' '\n' | sed -n '1p')
 
 # This script rewrites /etc/mcp-registry.env wholesale, so anything set on the
 # server and not set here is blanked. CI deploys only read that file, which is
@@ -63,15 +85,18 @@ ENV
 
 echo "==> Uploading host files to $target"
 ssh "$target" "umask 077 && cat > /tmp/mcp-registry.env" < "$envfile"
-scp -q "$here/mcp-registry.service" "$target:/tmp/mcp-registry.service"
+scp -q "$here/mcp-registry@.service" "$target:/tmp/mcp-registry@.service"
 scp -q "$here/nginx-site.conf" "$target:/tmp/mcp-registry-nginx.conf"
 scp -q "$here/receive-release.sh" "$target:/tmp/mcp-registry-receive"
+scp -q "$here/mcp-registry-healthcheck" "$target:/tmp/mcp-registry-healthcheck"
+scp -q "$here/mcp-registry-healthcheck@.service" "$target:/tmp/mcp-registry-healthcheck@.service"
+scp -q "$here/mcp-registry-healthcheck@.timer" "$target:/tmp/mcp-registry-healthcheck@.timer"
 if [ -n "${CI_DEPLOY_PUBKEY:-}" ]; then
   scp -q "$CI_DEPLOY_PUBKEY" "$target:/tmp/mcp-registry-ci.pub"
 fi
 
 echo "==> Setting up host"
-ssh "$target" "sh -s -- '$PHX_HOST' '$app_port'" < "$here/remote-install.sh"
+ssh "$target" "sh -s -- '$PHX_HOST' '$app_ports'" < "$here/remote-install.sh"
 
 echo "==> Installing release"
 ssh "$target" /usr/local/sbin/mcp-registry-receive < "$tarball"
