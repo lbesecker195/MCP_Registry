@@ -507,6 +507,27 @@ defmodule McpRegistryWeb.Layouts do
   end
 
   @doc """
+  The Seriously Simple Analytics tag (wa.js).
+
+  Rendered in both `<head>`s the site has: `root.html.heex` and the standalone
+  error page in `McpRegistryWeb.ErrorHTML`, so 404s are counted too. The account
+  ID comes from `McpRegistry.Analytics`, the same one the server-side pings use,
+  so the browser tag and the agent traffic land in one dashboard. With no
+  account configured this renders nothing.
+  """
+  def analytics_tag(assigns) do
+    ~H"""
+    <script
+      :if={McpRegistry.Analytics.enabled?()}
+      src="https://seriouslysimpleanalytics.com/wa.js"
+      data-site={McpRegistry.Analytics.account_id()}
+      defer
+    >
+    </script>
+    """
+  end
+
+  @doc """
   Shows the flash group with standard titles and content.
 
   ## Examples

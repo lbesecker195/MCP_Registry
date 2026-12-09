@@ -134,6 +134,7 @@ defmodule McpRegistryWeb.ErrorHTML do
           })();
         </script>
         <Layouts.google_tag />
+        <Layouts.analytics_tag />
       </head>
       <body>
         <main class="grid min-h-screen place-items-center px-4 py-16 sm:px-6">

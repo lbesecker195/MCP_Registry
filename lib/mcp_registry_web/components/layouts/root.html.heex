@@ -105,13 +105,7 @@
 
     <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
     </script>
-    <script
-      :if={McpRegistry.Analytics.enabled?()}
-      src="https://seriouslysimpleanalytics.com/wa.js"
-      data-site={McpRegistry.Analytics.account_id()}
-      defer
-    >
-    </script>
+    <.analytics_tag />
     <script
       async
       src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=ca-pub-3179395830180221"
