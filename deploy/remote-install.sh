@@ -1,6 +1,6 @@
 #!/bin/sh
 # One-time (and idempotent) host setup, run as root over SSH by deploy/deploy.sh.
-# Arguments: HOST "PORT [PORT...]"
+# Arguments: HOST "PORT [PORT...]" [APEX_HOST] [ADSENSE_PUBLISHER_ID]
 #
 # Brings a host up the way production runs: one `mcp-registry@<port>` instance
 # per port, each with its own env file, an nginx upstream balancing over them,
@@ -8,6 +8,11 @@
 # the release receiver, and one nginx site with its certificate. It never stops
 # nginx or edits other sites, and reloads nginx only after `nginx -t` passes.
 # Installing releases is left to /usr/local/sbin/mcp-registry-receive.
+#
+# Given APEX_HOST it also installs a second site redirecting the bare domain
+# and its www to HOST, with its own certificate, and serves ads.txt there when
+# ADSENSE_PUBLISHER_ID is set. Both are optional: without APEX_HOST nothing
+# about the apex is touched.
 #
 # The per-instance env files are derived from the port list, so a rerun rewrites
 # them: hand edits there do not survive. Everything else is additive.
@@ -19,7 +24,7 @@ set -eu
 # port.
 IFS=$(printf ' \t\n')
 
-host="$1"; ports="$2"
+host="$1"; ports="$2"; apex="${3:-}"; adsense_id="${4:-}"
 base=/opt/mcp-registry
 say() { printf '\n==> %s\n' "$*"; }
 fail() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
@@ -56,6 +61,32 @@ for p in $ports; do
     *[!0-9]*|'') fail "APP_PORTS must be whitespace-separated port numbers; got '$ports'" ;;
   esac
 done
+
+# The apex is a server_name, so reject anything that is not a bare hostname
+# before it reaches the config. Sharing a name with the app host would give two
+# sites the same server_name, and nginx would serve whichever loaded first.
+if [ -n "$apex" ]; then
+  case "$apex" in
+    *[!a-zA-Z0-9.-]*|''|.*|*.|*..*)
+      fail "APEX_HOST must be a bare domain name; got '$apex'" ;;
+  esac
+  case "$apex" in
+    *.*) : ;;
+    *) fail "APEX_HOST must contain a dot; got '$apex'" ;;
+  esac
+  [ "$apex" != "$host" ] ||
+    fail "APEX_HOST and PHX_HOST are both '$apex'; the apex must be a different name"
+  [ "$apex" != "www.$host" ] && [ "www.$apex" != "$host" ] ||
+    fail "APEX_HOST '$apex' and PHX_HOST '$host' differ only by www; they would collide"
+fi
+if [ -n "$adsense_id" ]; then
+  [ -n "$apex" ] ||
+    fail "ADSENSE_PUBLISHER_ID is set but APEX_HOST is not; ads.txt is served from the apex"
+  case "$adsense_id" in
+    pub-[0-9][0-9]*) : ;;
+    *) fail "ADSENSE_PUBLISHER_ID must look like pub-0000000000000000; got '$adsense_id'" ;;
+  esac
+fi
 for p in $ports; do
   if ss -ltnH "sport = :$p" | grep -q . &&
      ! systemctl is-active --quiet mcp-registry &&
@@ -68,6 +99,10 @@ for f in mcp-registry.env mcp-registry@.service mcp-registry-nginx.conf mcp-regi
          mcp-registry-healthcheck@.timer; do
   [ -f "/tmp/$f" ] || fail "/tmp/$f was not uploaded"
 done
+if [ -n "$apex" ]; then
+  [ -f /tmp/mcp-registry-nginx-apex.conf ] ||
+    fail "/tmp/mcp-registry-nginx-apex.conf was not uploaded"
+fi
 
 say "System user and directories"
 id mcp_registry >/dev/null 2>&1 ||
@@ -211,5 +246,64 @@ if [ ! -d "/etc/letsencrypt/live/$host" ]; then
   certbot --nginx -d "$host" --non-interactive --redirect ||
     fail "certbot could not issue a certificate for $host"
 fi
+
+# --- Apex redirect site -------------------------------------------------------
+# Optional and separate from the app's own site: a bare domain that redirects
+# still needs its own server_name, certificate and document root.
+if [ -n "$apex" ]; then
+  if [ ! -e "/etc/nginx/sites-available/$apex" ]; then
+    say "nginx site for $apex (301 to $host)"
+    sed -e "s/__APEX__/$apex/g" -e "s/__HOST__/$host/g" \
+        /tmp/mcp-registry-nginx-apex.conf > "/etc/nginx/sites-available/$apex"
+    ln -sfn "/etc/nginx/sites-available/$apex" "/etc/nginx/sites-enabled/$apex"
+    if ! nginx -t; then
+      rm -f "/etc/nginx/sites-enabled/$apex"
+      fail "nginx config test failed; the apex site was disabled and nginx was not reloaded"
+    fi
+    systemctl reload nginx
+  else
+    say "nginx site for $apex already exists; leaving it unchanged"
+    echo "certbot owns this file now; change it on the server by hand."
+  fi
+
+  # ads.txt is public by design, so it belongs in a document root rather than an
+  # env file. Written only with an ID to hand: a placeholder or empty file is
+  # worse than a 404, because AdSense reads it and rejects the domain.
+  if [ -n "$adsense_id" ]; then
+    say "ads.txt for $apex"
+    mkdir -p "/var/www/$apex"
+    printf 'google.com, %s, DIRECT, f08c47fec0942fa0\n' "$adsense_id" \
+      > "/var/www/$apex/ads.txt"
+    chmod 644 "/var/www/$apex/ads.txt"
+    echo "serving: google.com, $adsense_id, DIRECT, f08c47fec0942fa0"
+  else
+    echo "ADSENSE_PUBLISHER_ID is unset, so https://$apex/ads.txt will 404."
+    echo "  Set it in deploy/.env and rerun to serve it."
+  fi
+
+  # The certificate needs @ and www already pointing here, which is a manual step
+  # at the registrar. A failure must not fail the run: the app's own site is live
+  # by now and the apex vhost is in place, ready for a retry.
+  #
+  # No --redirect, unlike the app's site: the port-80 block here already sends
+  # everything straight to $host, so certbot's own http->https rewrite would turn
+  # one redirect into two.
+  if [ ! -d "/etc/letsencrypt/live/$apex" ]; then
+    say "HTTPS certificate for $apex"
+    if certbot --nginx -d "$apex" -d "www.$apex" --non-interactive --no-redirect; then
+      :
+    elif certbot --nginx -d "$apex" --non-interactive --no-redirect; then
+      echo "note: issued for $apex alone - www.$apex does not resolve here yet."
+    else
+      echo "WARNING: certbot could not issue a certificate for $apex."
+      echo "  Point the @ and www records at this server, let them propagate,"
+      echo "  then rerun this script, or just:"
+      echo "    certbot --nginx -d $apex -d www.$apex --no-redirect"
+      echo "  Until then https://$apex refuses the TLS handshake, because"
+      echo "  000-tls-guard owns default_server on 443."
+    fi
+  fi
+fi
+rm -f /tmp/mcp-registry-nginx-apex.conf
 
 say "Host setup complete"
