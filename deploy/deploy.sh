@@ -8,6 +8,11 @@
 #     SEED=1 deploy/deploy.sh root@HOST                           # new host: also load the catalogue
 #     CI_DEPLOY_PUBKEY=key.pub deploy/deploy.sh root@HOST         # also authorize a CI deploy key
 #
+# Set APEX_HOST in deploy/.env to also serve the bare domain: a 301 to
+# PHX_HOST with its own certificate, plus ads.txt when ADSENSE_PUBLISHER_ID
+# is set. Both records must already point at the server for the certificate
+# to issue; the run reports it and carries on when they do not.
+#
 # Needs Docker Desktop running locally. The server needs nginx, certbot and
 # PostgreSQL; it hosts other sites, and nothing here touches them.
 set -eu
@@ -91,12 +96,15 @@ scp -q "$here/receive-release.sh" "$target:/tmp/mcp-registry-receive"
 scp -q "$here/mcp-registry-healthcheck" "$target:/tmp/mcp-registry-healthcheck"
 scp -q "$here/mcp-registry-healthcheck@.service" "$target:/tmp/mcp-registry-healthcheck@.service"
 scp -q "$here/mcp-registry-healthcheck@.timer" "$target:/tmp/mcp-registry-healthcheck@.timer"
+if [ -n "${APEX_HOST:-}" ]; then
+  scp -q "$here/nginx-apex.conf" "$target:/tmp/mcp-registry-nginx-apex.conf"
+fi
 if [ -n "${CI_DEPLOY_PUBKEY:-}" ]; then
   scp -q "$CI_DEPLOY_PUBKEY" "$target:/tmp/mcp-registry-ci.pub"
 fi
 
 echo "==> Setting up host"
-ssh "$target" "sh -s -- '$PHX_HOST' '$app_ports'" < "$here/remote-install.sh"
+ssh "$target" "sh -s -- '$PHX_HOST' '$app_ports' '${APEX_HOST:-}' '${ADSENSE_PUBLISHER_ID:-}'" < "$here/remote-install.sh"
 
 echo "==> Installing release"
 ssh "$target" /usr/local/sbin/mcp-registry-receive < "$tarball"
@@ -109,3 +117,9 @@ fi
 echo "==> Checking https://$PHX_HOST from here"
 curl -s -o /dev/null -w "https://$PHX_HOST/ -> %{http_code}\n" "https://$PHX_HOST/" || true
 curl -s -o /dev/null -w "https://$PHX_HOST/api/v0/servers -> %{http_code}\n" "https://$PHX_HOST/api/v0/servers" || true
+if [ -n "${APEX_HOST:-}" ]; then
+  echo "==> Checking https://$APEX_HOST from here"
+  curl -s -o /dev/null -w "https://$APEX_HOST/ -> %{http_code} %{redirect_url}\n" "https://$APEX_HOST/" ||
+    echo "https://$APEX_HOST/ did not answer: the DNS or the certificate is not in place yet"
+  curl -s -o /dev/null -w "https://$APEX_HOST/ads.txt -> %{http_code}\n" "https://$APEX_HOST/ads.txt" || true
+fi

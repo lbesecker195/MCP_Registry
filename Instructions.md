@@ -206,6 +206,13 @@ whatever LTS Ubuntu ships next, not just this server's OpenSSL 3.0.13.
   `deploy/.env` on each deploy. `deploy/.env` is gitignored.
 - **nginx:** `/etc/nginx/sites-available/ai.mcpharbor.dev`, installed once and
   then managed by certbot, which renews the certificate automatically.
+- **Apex:** `/etc/nginx/sites-available/mcpharbor.dev` redirects the bare domain
+  and its www to the app host, keeping the path, and serves `/ads.txt` from
+  `/var/www/mcpharbor.dev`. Installed from `APEX_HOST` by the same script. A
+  registrar's URL-redirect service cannot do this job on a `.dev` domain: `.dev`
+  is HSTS-preloaded, so clients rewrite the request to HTTPS before sending it,
+  and those services answer only on port 80 -- the apex times out, which is what
+  broke AdSense verification. They also drop the path.
 
 ### Continuous deployment
 
@@ -264,6 +271,8 @@ ssh actuallyHostThemAll "systemctl status mcp-registry; journalctl -u mcp-regist
 | `OFFICIAL_REGISTRY_SYNC` | Set to `false` to stop syncing the official registry in production. One instance only: it is a plain GenServer with no leader election, so `remote-install.sh` sets it `true` on the first port in `APP_PORTS` and `false` on the rest |
 | `APP_PORTS` (deploy/.env) | Whitespace-separated loopback ports, one `mcp-registry@<port>` instance each, balanced over by nginx. Production is `"4610 4611"`. A `.env` that sets only the older `APP_PORT` keeps a single instance |
 | `MCP_REGISTRY_LICENSE_KEY` | Required in dev and prod (not test) -- the server refuses to boot without a key matching the hash in `config/runtime.exs`. Ask the project owner for one; the code is Apache 2.0 licensed, so this only blocks starting with no key or the wrong one, not a determined fork. |
+| `APEX_HOST` (deploy/.env) | Bare domain to redirect to `PHX_HOST`, with its www, from its own nginx site and certificate. Blank leaves the apex alone. Both DNS records must point at the server before the certificate can issue; a deploy says so and carries on when they do not |
+| `ADSENSE_PUBLISHER_ID` (deploy/.env) | `pub-` and sixteen digits, written to `https://APEX_HOST/ads.txt` -- the root domain, where the IAB spec has crawlers look for pages served from a subdomain. Blank writes no file, so the path 404s rather than serving a placeholder AdSense would reject |
 | `DATABASE_URL`, `SECRET_KEY_BASE`, `PHX_HOST` | Standard Phoenix production settings |
 
 ## Layout
