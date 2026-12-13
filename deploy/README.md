@@ -3,3 +3,8 @@ This directory holds the deployment tooling for the production host, not applica
 Pushes to `main` deploy through CI automatically; these scripts exist for first-time host setup, manual redeploys, and config changes. CI invokes the copy of `receive-release.sh` already installed at `/usr/local/sbin/mcp-registry-receive`, which only `remote-install.sh` replaces, so a change here reaches production on the next run of `deploy.sh` rather than on merge. The same is true of the instance template and the watchdog: `remote-install.sh` installs them, so editing them here changes the next manual deploy rather than the next merge.
 
 No file here renders or drives the content of any single page, so no page link is forced here: this is infrastructure that keeps the whole site running rather than code behind a specific route.
+
+## See it live
+
+- [Model Context Protocol registry](https://ai.mcpharbor.dev/): the registry itself
+- [the registry for AI agents](https://ai.mcpharbor.dev/llms.txt): how an agent uses the registry
